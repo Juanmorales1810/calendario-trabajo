@@ -3,3 +3,8 @@ allowBuilds:
   core-js: true
   sharp: true
   unrs-resolver: true
+
+# exceljs is unmaintained and pins a vulnerable uuid. Its unzipper cannot be overridden (0.12
+# breaks the build), but it only runs when reading files and the app only writes them.
+overrides:
+  exceljs>uuid: ^11.1.1

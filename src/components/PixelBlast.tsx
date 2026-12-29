@@ -592,9 +592,14 @@ const PixelBlast: React.FC<PixelBlastProps> = ({
                 passive: true,
             });
             let raf = 0;
+            // Keep the latest id in the ref: the cleanup cancels that one
+            const schedule = () => {
+                raf = requestAnimationFrame(animate);
+                if (threeRef.current) threeRef.current.raf = raf;
+            };
             const animate = () => {
                 if (autoPauseOffscreen && !visibilityRef.current.visible) {
-                    raf = requestAnimationFrame(animate);
+                    schedule();
                     return;
                 }
                 uniforms.uTime.value = timeOffset + clock.getElapsedTime() * speedRef.current;
@@ -620,7 +625,7 @@ const PixelBlast: React.FC<PixelBlastProps> = ({
                     });
                     composer.render();
                 } else renderer.render(scene, camera);
-                raf = requestAnimationFrame(animate);
+                schedule();
             };
             raf = requestAnimationFrame(animate);
             threeRef.current = {
@@ -667,7 +672,6 @@ const PixelBlast: React.FC<PixelBlastProps> = ({
         }
         prevConfigRef.current = cfg;
         return () => {
-            if (threeRef.current && mustReinit) return;
             if (!threeRef.current) return;
             const t = threeRef.current;
             t.resizeObserver?.disconnect();

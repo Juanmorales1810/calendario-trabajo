@@ -9,7 +9,14 @@ const globalForDb = globalThis as unknown as { pool?: Pool };
 export const db = (globalForDb.pool ??= new Pool({
     connectionString: process.env.DATABASE_URL,
     max: 5,
+    // Opening a connection takes about a second, a query about 60ms: keep them a little longer.
+    idleTimeoutMillis: 30_000,
 }));
+
+// Without a listener, an idle connection dropped by the server would crash the process.
+if (!db.listenerCount('error')) {
+    db.on('error', (err) => console.error('Conexión inactiva perdida:', err.message));
+}
 
 /** Postgres unique_violation: the row already exists. */
 export function isUniqueViolation(err: unknown): boolean {

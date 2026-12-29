@@ -40,6 +40,8 @@ pnpm lint         # eslint (flat config: next/core-web-vitals + next/typescript)
 
 [src/app/api/clock/route.ts](src/app/api/clock/route.ts) drives the "fichaje" flow for the day's entry: `idle → clocked-in → between-shifts → clocked-in-2 → done`. The browser sends its local `clientDate` and `clientTime` (the server runs in UTC); the fallback is Buenos Aires time. If today has no entry and yesterday's is still open for under 16h, the clock acts on yesterday's (night shift). The service worker replays queued offline actions with the same fields.
 
+The clock card must never wait for anything: it is part of the prerendered HTML (outside the session/loading gates of `page.tsx`), paints the last state saved in `localStorage` ([src/lib/fichaje-local.ts](src/lib/fichaje-local.ts)), and stamps optimistically before the server confirms. The server validates every action, so a stale button is harmless.
+
 Manual entry CRUD goes through [src/app/api/work-entries/route.ts](src/app/api/work-entries/route.ts) and `[id]/route.ts`; derived minutes are always calculated on the server.
 
 ### Push notifications (Web Push / PWA)

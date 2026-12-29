@@ -3,7 +3,7 @@
 import { useSession } from '@/lib/auth-client';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, useCallback } from 'react';
-import { WorkEntryForm } from '@/components/work-entry-form';
+import dynamic from 'next/dynamic';
 import { WorkEntryTable } from '@/components/work-entry-table';
 import { MonthlySummary } from '@/components/monthly-summary';
 import { ClockButton } from '@/components/clock-button';
@@ -27,6 +27,12 @@ import {
     SelectTrigger,
     SelectValue,
 } from '@/components/ui/select';
+
+// Loaded when the dialog opens: brings the calendar and form libraries
+const WorkEntryForm = dynamic(
+    () => import('@/components/work-entry-form').then((m) => m.WorkEntryForm),
+    { loading: () => <Skeleton className="h-96 w-full" /> }
+);
 
 const meses = [
     'Enero',
@@ -71,6 +77,7 @@ export default function DashboardPage() {
                 fetch(`/api/banco?${periodo}`),
                 fetch('/api/settings'),
             ]);
+            if (entriesRes.status === 401) return; // no session: the redirect takes over
             if (entriesRes.ok) setEntries(await entriesRes.json());
             if (bancoRes.ok) setBanco(await bancoRes.json());
             if (settingsRes.ok) setSettings(await settingsRes.json());
@@ -83,8 +90,8 @@ export default function DashboardPage() {
     }, [selectedMonth, selectedYear]);
 
     useEffect(() => {
-        if (session) fetchData();
-    }, [session, fetchData]);
+        fetchData(); // does not wait for the session: the API checks it
+    }, [fetchData]);
 
     const handleEntryCreated = () => {
         setDialogOpen(false);
@@ -111,40 +118,9 @@ export default function DashboardPage() {
         [fetchData]
     );
 
-    if (isPending) {
-        return (
-            <div className="container mx-auto space-y-6 px-4 py-8">
-                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex items-center gap-3">
-                        <Skeleton className="h-10 w-10 rounded-lg" />
-                        <div className="space-y-2">
-                            <Skeleton className="h-6 w-48" />
-                            <Skeleton className="h-4 w-64" />
-                        </div>
-                    </div>
-                    <Skeleton className="h-10 w-36" />
-                </div>
-                <Skeleton className="h-24 w-full rounded-lg" />
-                <div className="flex items-center gap-3">
-                    <Skeleton className="h-10 w-[150px]" />
-                    <Skeleton className="h-10 w-[100px]" />
-                </div>
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                    {Array.from({ length: 4 }).map((_, i) => (
-                        <Skeleton key={i} className="h-20 rounded-lg" />
-                    ))}
-                </div>
-                <div className="space-y-3">
-                    <Skeleton className="h-10 w-full" />
-                    {Array.from({ length: 5 }).map((_, i) => (
-                        <Skeleton key={i} className="h-12 w-full" />
-                    ))}
-                </div>
-            </div>
-        );
-    }
+    if (!isPending && !session) return null;
 
-    if (!session) return null;
+    const cargando = isPending || loading;
 
     return (
         <div className="container mx-auto space-y-6 px-4 py-8">
@@ -190,11 +166,12 @@ export default function DashboardPage() {
                 </Dialog>
             </div>
 
-            {/* Clock In/Out */}
+            {/* Clock In/Out — part of the prerendered HTML, never waits for session or data */}
             <ClockButton onClockAction={fetchData} />
 
             {/* Time bank */}
-            {banco && settings && (
+            {cargando && <Skeleton className="h-44 w-full rounded-xl" />}
+            {!cargando && banco && settings && (
                 <BancoHoras
                     banco={banco}
                     entries={entries}
@@ -237,16 +214,20 @@ export default function DashboardPage() {
             </div>
 
             {/* Monthly Summary */}
-            <MonthlySummary
-                entries={entries}
-                settings={settings}
-                movimientos={banco?.movimientos ?? []}
-            />
+            {cargando ? (
+                <Skeleton className="h-20 w-full rounded-xl" />
+            ) : (
+                <MonthlySummary
+                    entries={entries}
+                    settings={settings}
+                    movimientos={banco?.movimientos ?? []}
+                />
+            )}
 
             {/* Table */}
             <WorkEntryTable
                 entries={entries}
-                loading={loading}
+                loading={cargando}
                 onEdit={handleEdit}
                 onDelete={handleDelete}
             />

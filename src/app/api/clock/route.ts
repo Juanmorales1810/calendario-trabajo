@@ -24,27 +24,23 @@ function ahoraEnArgentina() {
     return { fecha, hora: hora.slice(0, 5) };
 }
 
-async function findEntry(userId: string, fecha: string): Promise<WorkEntry | undefined> {
-    const { rows } = await db.query<WorkEntry>(
-        `select ${ENTRY_COLUMNS} from work_entry where "userId" = $1 and fecha = $2`,
-        [userId, fecha]
-    );
-    return rows[0];
-}
-
 /** Longest shift that can stay open past midnight; beyond it, the exit was forgotten. */
 const MAX_TURNO_MIN = 16 * 60;
 
 /** Entry the clock works on: today's, or yesterday's night shift that is still open. */
 async function findClockEntry(userId: string, fecha: string, hora: string) {
-    const hoy = await findEntry(userId, fecha);
-    if (hoy) return hoy;
     const ayer = parseFecha(fecha);
     ayer.setDate(ayer.getDate() - 1);
-    const previa = await findEntry(userId, formatDate(ayer));
-    if (!previa || estaCerrado(previa)) return undefined;
-    const abiertoDesde = timeToMinutes(previa.entrada2 || previa.entrada);
-    return timeToMinutes(hora) + 24 * 60 - abiertoDesde <= MAX_TURNO_MIN ? previa : undefined;
+    const { rows } = await db.query<WorkEntry>(
+        `select ${ENTRY_COLUMNS} from work_entry
+         where "userId" = $1 and fecha in ($2, $3) order by fecha desc limit 1`,
+        [userId, fecha, formatDate(ayer)]
+    );
+    const entry = rows[0];
+    if (!entry || entry.fecha === fecha) return entry;
+    if (estaCerrado(entry)) return undefined;
+    const abiertoDesde = timeToMinutes(entry.entrada2 || entry.entrada);
+    return timeToMinutes(hora) + 24 * 60 - abiertoDesde <= MAX_TURNO_MIN ? entry : undefined;
 }
 
 function toClockState(e: WorkEntry | undefined) {
