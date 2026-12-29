@@ -1,11 +1,16 @@
 import webpush from 'web-push';
-import { PushSubscriptionModel } from '@/models/push-subscription';
+import { db } from '@/lib/db';
 
-webpush.setVapidDetails(
-    `mailto:${process.env.VAPID_MAILTO ?? 'admin@horaswork.app'}`,
-    process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY!,
-    process.env.VAPID_PRIVATE_KEY!
-);
+const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+const privateKey = process.env.VAPID_PRIVATE_KEY;
+
+if (publicKey && privateKey) {
+    webpush.setVapidDetails(
+        `mailto:${process.env.VAPID_MAILTO ?? 'admin@horaswork.app'}`,
+        publicKey,
+        privateKey
+    );
+}
 
 interface PushPayload {
     title: string;
@@ -15,15 +20,38 @@ interface PushPayload {
     url?: string;
 }
 
+export interface PushSubscriptionData {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+}
+
+export async function savePushSubscription(userId: string, sub: PushSubscriptionData) {
+    await db.query(
+        `insert into push_subscription ("userId", endpoint, p256dh, auth) values ($1, $2, $3, $4)
+         on conflict ("userId", endpoint)
+         do update set p256dh = excluded.p256dh, auth = excluded.auth, "updatedAt" = now()`,
+        [userId, sub.endpoint, sub.keys.p256dh, sub.keys.auth]
+    );
+}
+
+export async function deletePushSubscription(userId: string, endpoint: string) {
+    await db.query(`delete from push_subscription where "userId" = $1 and endpoint = $2`, [
+        userId,
+        endpoint,
+    ]);
+}
+
 /**
  * Sends a push notification to all subscriptions belonging to a user.
  * Silently removes any expired/invalid subscriptions (410 Gone).
  */
 export async function sendPushToUser(userId: string, payload: PushPayload): Promise<void> {
-    if (!process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY) return;
+    if (!publicKey || !privateKey) return;
 
-    const subscriptions = await PushSubscriptionModel.find({ userId }).lean();
-    if (!subscriptions.length) return;
+    const { rows } = await db.query<{ endpoint: string; p256dh: string; auth: string }>(
+        `select endpoint, p256dh, auth from push_subscription where "userId" = $1`,
+        [userId]
+    );
 
     const notification = JSON.stringify({
         icon: '/web-app-manifest-192x192.png',
@@ -33,20 +61,13 @@ export async function sendPushToUser(userId: string, payload: PushPayload): Prom
     });
 
     await Promise.allSettled(
-        subscriptions.map(async (sub) => {
+        rows.map(async ({ endpoint, p256dh, auth }) => {
             try {
-                await webpush.sendNotification(
-                    {
-                        endpoint: sub.endpoint,
-                        keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth },
-                    },
-                    notification
-                );
+                await webpush.sendNotification({ endpoint, keys: { p256dh, auth } }, notification);
             } catch (err: unknown) {
                 // 410 Gone = subscription expired; clean it up
-                const statusCode = (err as { statusCode?: number }).statusCode;
-                if (statusCode === 410) {
-                    await PushSubscriptionModel.deleteOne({ _id: sub._id });
+                if ((err as { statusCode?: number }).statusCode === 410) {
+                    await deletePushSubscription(userId, endpoint);
                 }
             }
         })

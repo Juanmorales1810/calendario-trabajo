@@ -1,45 +1,28 @@
-import { auth } from '@/lib/auth';
-import { connectDB } from '@/lib/db';
-import { PushSubscriptionModel } from '@/models/push-subscription';
-import { headers } from 'next/headers';
 import { NextRequest, NextResponse } from 'next/server';
-
-async function getUser() {
-    const session = await auth.api.getSession({ headers: await headers() });
-    return session?.user;
-}
+import { deletePushSubscription, savePushSubscription } from '@/lib/push';
+import { pushSubscriptionSchema } from '@/lib/schemas';
+import { badRequest, getUser, unauthorized } from '@/lib/session';
 
 // POST /api/push/subscribe — save a new push subscription
 export async function POST(req: NextRequest) {
-    const [user, , body] = await Promise.all([getUser(), connectDB(), req.json()]);
-    if (!user) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const { data, error } = pushSubscriptionSchema.safeParse(await req.json().catch(() => null));
+    if (error) return badRequest('Suscripción inválida');
 
-    const { endpoint, keys } = body as {
-        endpoint: string;
-        keys: { p256dh: string; auth: string };
-    };
-
-    if (!endpoint || !keys?.p256dh || !keys?.auth) {
-        return NextResponse.json({ error: 'Suscripción inválida' }, { status: 400 });
-    }
-
-    await PushSubscriptionModel.findOneAndUpdate(
-        { userId: user.id, endpoint },
-        { userId: user.id, endpoint, keys },
-        { upsert: true }
-    );
-
+    await savePushSubscription(user.id, data);
     return NextResponse.json({ ok: true });
 }
 
 // DELETE /api/push/subscribe — remove an existing push subscription
 export async function DELETE(req: NextRequest) {
-    const [user, , body] = await Promise.all([getUser(), connectDB(), req.json()]);
-    if (!user) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const { data, error } = pushSubscriptionSchema
+        .pick({ endpoint: true })
+        .safeParse(await req.json().catch(() => null));
+    if (error) return badRequest('Endpoint requerido');
 
-    const { endpoint } = body as { endpoint: string };
-    if (!endpoint) return NextResponse.json({ error: 'Endpoint requerido' }, { status: 400 });
-
-    await PushSubscriptionModel.deleteOne({ userId: user.id, endpoint });
+    await deletePushSubscription(user.id, data.endpoint);
     return NextResponse.json({ ok: true });
 }

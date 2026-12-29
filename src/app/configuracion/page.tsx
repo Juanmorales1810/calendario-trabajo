@@ -163,14 +163,14 @@ export default function ConfiguracionPage() {
                             </p>
                         )}
                         <p className="text-muted-foreground text-xs">
-                            Este valor se divide en 30 días para calcular tu salario diario
+                            Se divide por 176 horas para calcular tu valor por hora
                         </p>
                     </div>
 
                     <div className="space-y-2">
                         <Label htmlFor="horasJornada">Horas de jornada laboral</Label>
                         <Select
-                            defaultValue="9"
+                            value={String(watch('horasJornada'))}
                             onValueChange={(v) =>
                                 setValue('horasJornada', Number(v), { shouldValidate: true })
                             }>
@@ -188,7 +188,7 @@ export default function ConfiguracionPage() {
                             </p>
                         )}
                         <p className="text-muted-foreground text-xs">
-                            Las horas que excedan tu jornada se contarán como extras
+                            Lo que trabajes de más suma al banco; lo que falte, resta. Vale para registros nuevos.
                         </p>
                     </div>
 
@@ -208,8 +208,7 @@ export default function ConfiguracionPage() {
                             </Label>
                             <p className="text-muted-foreground text-xs">
                                 Si está activo, los sábados cuentan como media jornada (4 hs). Si
-                                no, todas las horas del sábado son extras. Los domingos siempre se
-                                cuentan como horas extras.
+                                no, todas las horas del sábado suman al banco, igual que los domingos.
                             </p>
                         </div>
                     </div>
@@ -217,7 +216,7 @@ export default function ConfiguracionPage() {
                     <div className="space-y-2">
                         <Label htmlFor="moneda">Moneda</Label>
                         <Select
-                            defaultValue="ARS"
+                            value={watch('moneda')}
                             onValueChange={(v) => setValue('moneda', v, { shouldValidate: true })}>
                             <SelectTrigger>
                                 <SelectValue placeholder="Seleccionar" />
@@ -248,7 +247,7 @@ export default function ConfiguracionPage() {
                         <ul className="list-disc space-y-1 pl-5">
                             <li>Salario por hora = Salario mensual / 176 horas</li>
                             <li>Salario diario = Salario/hora × Horas de jornada</li>
-                            <li>Pago horas extras = Horas extras × Salario/hora</li>
+                            <li>Extras cobradas = Horas pagadas del banco × Salario/hora</li>
                         </ul>
                     </div>
                 </div>

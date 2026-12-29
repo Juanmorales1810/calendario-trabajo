@@ -1,245 +1,149 @@
-import { auth } from '@/lib/auth';
-import { connectDB } from '@/lib/db';
-import { WorkEntry } from '@/models/work-entry';
-import { UserSettings } from '@/models/user-settings';
+import { after, NextRequest, NextResponse } from 'next/server';
+import { ERROR_DIA_COMPENSADO, tieneCompensacion } from '@/lib/banco';
+import { db, isUniqueViolation } from '@/lib/db';
 import { sendPushToUser } from '@/lib/push';
-import { headers } from 'next/headers';
-import { NextRequest, NextResponse } from 'next/server';
+import { clockSchema } from '@/lib/schemas';
+import { badRequest, getUser, unauthorized } from '@/lib/session';
+import { getSettings } from '@/lib/settings';
+import {
+    calcularHoras,
+    estaCerrado,
+    formatDate,
+    jornadaDelDia,
+    parseFecha,
+    timeToMinutes,
+} from '@/lib/time-utils';
+import type { WorkEntry } from '@/lib/types';
+import { ENTRY_COLUMNS } from '@/lib/work-entries';
 
-async function getUser() {
-    const session = await auth.api.getSession({
-        headers: await headers(),
+/** Fallback when the browser sends no date/time: the server clock is UTC. */
+function ahoraEnArgentina() {
+    const [fecha, hora] = new Date()
+        .toLocaleString('sv-SE', { timeZone: 'America/Argentina/Buenos_Aires' })
+        .split(' ');
+    return { fecha, hora: hora.slice(0, 5) };
+}
+
+/** Longest shift that can stay open past midnight; beyond it, the exit was forgotten. */
+const MAX_TURNO_MIN = 16 * 60;
+
+/** Entry the clock works on: today's, or yesterday's night shift that is still open. */
+async function findClockEntry(userId: string, fecha: string, hora: string) {
+    const ayer = parseFecha(fecha);
+    ayer.setDate(ayer.getDate() - 1);
+    const { rows } = await db.query<WorkEntry>(
+        `select ${ENTRY_COLUMNS} from work_entry
+         where "userId" = $1 and fecha in ($2, $3) order by fecha desc limit 1`,
+        [userId, fecha, formatDate(ayer)]
+    );
+    const entry = rows[0];
+    if (!entry || entry.fecha === fecha) return entry;
+    if (estaCerrado(entry)) return undefined;
+    const abiertoDesde = timeToMinutes(entry.entrada2 || entry.entrada);
+    return timeToMinutes(hora) + 24 * 60 - abiertoDesde <= MAX_TURNO_MIN ? entry : undefined;
+}
+
+function toClockState(e: WorkEntry | undefined) {
+    if (!e) return { status: 'idle' };
+    const status = !e.salida
+        ? 'clocked-in'
+        : !e.entrada2
+          ? 'between-shifts'
+          : !e.salida2
+            ? 'clocked-in-2'
+            : 'done';
+    const { id: entryId, entrada, salida, entrada2, salida2 } = e;
+    return { status, entrada, salida, entrada2, salida2, entryId };
+}
+
+// GET ?fecha=YYYY-MM-DD&hora=HH:MM: state of the day's entry so the UI knows what comes next
+export async function GET(req: NextRequest) {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const { searchParams } = req.nextUrl;
+    const { data, error } = clockSchema.pick({ clientDate: true, clientTime: true }).safeParse({
+        clientDate: searchParams.get('fecha') ?? undefined,
+        clientTime: searchParams.get('hora') ?? undefined,
     });
-    return session?.user;
+    if (error) return badRequest('Fecha u hora inválida');
+    const ahora = ahoraEnArgentina();
+    const entry = await findClockEntry(
+        user.id,
+        data.clientDate ?? ahora.fecha,
+        data.clientTime ?? ahora.hora
+    );
+    return NextResponse.json(toClockState(entry));
 }
 
-function getNow() {
-    const now = new Date();
-    const hh = now.getHours().toString().padStart(2, '0');
-    const mm = now.getMinutes().toString().padStart(2, '0');
-    return { time: `${hh}:${mm}`, date: now };
-}
-
-function getDayName(date: Date): string {
-    return date.toLocaleDateString('es-ES', { weekday: 'long' });
-}
-
-function timeToMinutes(time: string): number {
-    if (!time) return 0;
-    const [h, m] = time.split(':').map(Number);
-    return (h || 0) * 60 + (m || 0);
-}
-
-function calculateDayExtras(
-    totalMinutes: number,
-    jornadaMinutes: number,
-    dia: string,
-    trabajaSabados: boolean
-): number {
-    const d = (dia || '').toLowerCase();
-    if (d === 'domingo') return totalMinutes;
-    if (d === 'sábado' || d === 'sabado') {
-        return trabajaSabados ? Math.max(0, totalMinutes - 4 * 60) : totalMinutes;
-    }
-    return Math.max(0, totalMinutes - jornadaMinutes);
-}
-
-// GET: returns today's open entry (if any) so the UI knows the current state
-export async function GET() {
-    const [user] = await Promise.all([getUser(), connectDB()]);
-    if (!user) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
-
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-
-    const entry = await WorkEntry.findOne({
-        userId: user.id,
-        fecha: { $gte: today, $lt: tomorrow },
-    })
-        .sort({ createdAt: -1 })
-        .lean();
-
-    // Determine clock state
-    if (!entry) {
-        return NextResponse.json({ status: 'idle' });
-    }
-
-    if (!entry.salida && entry.entrada) {
-        return NextResponse.json({
-            status: 'clocked-in',
-            entrada: entry.entrada,
-            entryId: entry._id,
-        });
-    }
-
-    // Has salida on turno 1 but no entrada2 — could clock in for turno 2
-    if (entry.salida && !entry.entrada2) {
-        return NextResponse.json({
-            status: 'between-shifts',
-            entrada: entry.entrada,
-            salida: entry.salida,
-            entryId: entry._id,
-        });
-    }
-
-    // Clocked in for turno 2
-    if (entry.entrada2 && !entry.salida2) {
-        return NextResponse.json({
-            status: 'clocked-in-2',
-            entrada: entry.entrada,
-            salida: entry.salida,
-            entrada2: entry.entrada2,
-            entryId: entry._id,
-        });
-    }
-
-    // Everything is filled
-    return NextResponse.json({
-        status: 'done',
-        entrada: entry.entrada,
-        salida: entry.salida,
-        entrada2: entry.entrada2,
-        salida2: entry.salida2,
-        entryId: entry._id,
-    });
-}
-
-// POST: toggle clock in/out
+// POST: clock in/out
 export async function POST(req: NextRequest) {
-    const [user, , body] = await Promise.all([
-        getUser(),
-        connectDB(),
-        req.json().catch(() => ({})),
-    ]);
-    if (!user) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const { data, error } = clockSchema.safeParse(await req.json().catch(() => null));
+    if (error) return badRequest('Acción no válida');
 
-    const action = body.action as string;
-    const clientTime = body.clientTime as string | undefined;
+    const ahora = ahoraEnArgentina();
+    const fecha = data.clientDate ?? ahora.fecha;
+    const hora = data.clientTime ?? ahora.hora;
+    const entry = await findClockEntry(user.id, fecha, hora);
 
-    const { time, date } = getNow();
-    // Use client-provided time if available (avoids server UTC mismatch)
-    const resolvedTime = clientTime || time;
-
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-
-    // Get settings for horasLaborales
-    const settings = await UserSettings.findOne({ userId: user.id }).lean();
-    const horasJornada = settings?.horasJornada ?? 9;
-    const horasLaboralesMin = horasJornada * 60;
-    const trabajaSabados = settings?.trabajaSabados ?? false;
-    const diaSemana = getDayName(date);
-
-    // Find today's latest entry
-    let entry = await WorkEntry.findOne({
-        userId: user.id,
-        fecha: { $gte: today, $lt: tomorrow },
-    }).sort({ createdAt: -1 });
-
-    if (action === 'clock-in') {
-        if (entry && entry.entrada && !entry.salida) {
-            return NextResponse.json({ error: 'Ya fichaste entrada hoy' }, { status: 400 });
+    if (data.action === 'clock-in') {
+        if (entry) return badRequest('Ya fichaste entrada hoy');
+        const [settings, compensado] = await Promise.all([
+            getSettings(user.id),
+            tieneCompensacion(user.id, fecha),
+        ]);
+        if (compensado) return badRequest(ERROR_DIA_COMPENSADO);
+        try {
+            const { rows } = await db.query<WorkEntry>(
+                `insert into work_entry ("userId", fecha, entrada, "horasLaborales", ubicacion)
+                 values ($1, $2, $3, $4, $5) returning ${ENTRY_COLUMNS}`,
+                [user.id, fecha, hora, jornadaDelDia(fecha, settings), data.ubicacion || 'Oficina']
+            );
+            after(() =>
+                sendPushToUser(user.id, {
+                    title: 'Entrada registrada',
+                    body: `Entrada registrada a las ${hora}. ¡Buen día!`,
+                }).catch(() => {})
+            );
+            return NextResponse.json(toClockState(rows[0]));
+        } catch (err) {
+            if (isUniqueViolation(err)) return badRequest('Ya fichaste entrada hoy');
+            throw err;
         }
-        // Create new entry with just entrada
-        entry = await WorkEntry.create({
-            userId: user.id,
-            fecha: date,
-            dia: diaSemana,
-            entrada: resolvedTime,
-            salida: '',
-            horasTurno: 0,
-            horasLaborales: horasLaboralesMin,
-            horasExtras: 0,
-            ubicacion: body.ubicacion || 'Oficina',
-        });
-        sendPushToUser(user.id, {
-            title: 'Entrada registrada',
-            body: `Entrada registrada a las ${resolvedTime}. ¡Buen día!`,
-        }).catch(() => {});
-        return NextResponse.json({
-            status: 'clocked-in',
-            entrada: resolvedTime,
-            entryId: entry._id,
-        });
     }
 
-    if (action === 'clock-out') {
-        if (!entry || !entry.entrada || entry.salida) {
-            return NextResponse.json(
-                { error: 'No hay fichaje de entrada para cerrar' },
-                { status: 400 }
-            );
-        }
-        const turno1 = Math.max(0, timeToMinutes(resolvedTime) - timeToMinutes(entry.entrada));
-        const extras = calculateDayExtras(turno1, horasLaboralesMin, entry.dia, trabajaSabados);
-        entry.salida = resolvedTime;
-        entry.horasTurno = turno1;
-        entry.horasExtras = extras;
-        await entry.save();
-        const horasTurnoH = Math.floor(turno1 / 60);
-        const horasTurnoM = turno1 % 60;
-        sendPushToUser(user.id, {
-            title: 'Salida registrada',
-            body: `Salida a las ${resolvedTime}. Trabajaste ${horasTurnoH}h ${horasTurnoM}m en el turno 1.`,
-        }).catch(() => {});
-        return NextResponse.json({
-            status: 'between-shifts',
-            entrada: entry.entrada,
-            salida: resolvedTime,
-            entryId: entry._id,
-        });
-    }
+    const { status } = toClockState(entry);
+    if (!entry) return badRequest('No hay fichaje de entrada para cerrar');
+    if (data.action === 'clock-out' && status !== 'clocked-in')
+        return badRequest('No hay fichaje de entrada para cerrar');
+    if (data.action === 'clock-in-2' && status !== 'between-shifts')
+        return badRequest('Primero debes completar el turno 1');
+    if (data.action === 'clock-out-2' && status !== 'clocked-in-2')
+        return badRequest('No hay fichaje de entrada 2 para cerrar');
 
-    if (action === 'clock-in-2') {
-        if (!entry || !entry.salida) {
-            return NextResponse.json(
-                { error: 'Primero debes completar el turno 1' },
-                { status: 400 }
-            );
-        }
-        entry.entrada2 = resolvedTime;
-        await entry.save();
-        return NextResponse.json({
-            status: 'clocked-in-2',
-            entrada: entry.entrada,
-            salida: entry.salida,
-            entrada2: resolvedTime,
-            entryId: entry._id,
-        });
-    }
+    if (data.action === 'clock-out') entry.salida = hora;
+    if (data.action === 'clock-in-2') entry.entrada2 = hora;
+    if (data.action === 'clock-out-2') entry.salida2 = hora;
+    const h = calcularHoras(entry, entry.horasLaborales);
 
-    if (action === 'clock-out-2') {
-        if (!entry || !entry.entrada2 || entry.salida2) {
-            return NextResponse.json(
-                { error: 'No hay fichaje de entrada 2 para cerrar' },
-                { status: 400 }
-            );
-        }
-        const turno2 = Math.max(0, timeToMinutes(resolvedTime) - timeToMinutes(entry.entrada2));
-        const totalMinutes = (entry.horasTurno || 0) + turno2;
-        const extras = calculateDayExtras(
-            totalMinutes,
-            entry.horasLaborales,
-            entry.dia,
-            trabajaSabados
+    const { rows } = await db.query<WorkEntry>(
+        `update work_entry set salida = $3, entrada2 = $4, salida2 = $5, "horasTurno" = $6,
+            "horasTurno2" = $7, "horasExtras" = $8, "updatedAt" = now()
+         where id = $1 and "userId" = $2 returning ${ENTRY_COLUMNS}`,
+        [
+            entry.id, user.id, entry.salida, entry.entrada2, entry.salida2, h.horasTurno,
+            h.horasTurno2, h.horasExtras,
+        ]
+    );
+
+    if (data.action === 'clock-out') {
+        after(() =>
+            sendPushToUser(user.id, {
+                title: 'Salida registrada',
+                body: `Salida a las ${hora}. Trabajaste ${Math.floor(h.horasTurno / 60)}h ${h.horasTurno % 60}m en el turno 1.`,
+            }).catch(() => {})
         );
-        entry.salida2 = resolvedTime;
-        entry.horasTurno2 = turno2;
-        entry.horasExtras = extras;
-        await entry.save();
-        return NextResponse.json({
-            status: 'done',
-            entrada: entry.entrada,
-            salida: entry.salida,
-            entrada2: entry.entrada2,
-            salida2: resolvedTime,
-            entryId: entry._id,
-        });
     }
-
-    return NextResponse.json({ error: 'Acción no válida' }, { status: 400 });
+    return NextResponse.json(toClockState(rows[0]));
 }

@@ -3,9 +3,16 @@
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { workEntrySchema, type WorkEntryFormData } from '@/lib/schemas';
-import { calculateTimeDiff, calculateExtras, getDayName } from '@/lib/time-utils';
+import {
+    calcularHoras,
+    formatDate,
+    jornadaDelDia,
+    minutesToDisplay,
+    parseFecha,
+    saldoToDisplay,
+} from '@/lib/time-utils';
+import type { WorkEntry } from '@/lib/types';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Calendar } from '@/components/ui/calendar';
@@ -25,26 +32,10 @@ import { CalendarIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 interface WorkEntryFormProps {
-    entry?: {
-        _id: string;
-        fecha: string;
-        dia: string;
-        entrada: string;
-        salida: string;
-        horasLaborales: number;
-        ubicacion: string;
-        entrada2?: string;
-        salida2?: string;
-        observaciones?: string;
-    } | null;
+    entry?: WorkEntry | null;
     horasJornada: number;
     trabajaSabados: boolean;
     onSuccess: () => void;
-}
-
-function isWeekend(dia: string): boolean {
-    const d = dia.toLowerCase();
-    return d === 'domingo' || d === 'sábado' || d === 'sabado';
 }
 
 export function WorkEntryForm({
@@ -55,9 +46,9 @@ export function WorkEntryForm({
 }: WorkEntryFormProps) {
     const [submitting, setSubmitting] = useState(false);
     const [dateOpen, setDateOpen] = useState(false);
+    const [serverError, setServerError] = useState('');
 
-    const initialDate = entry ? new Date(entry.fecha.split('T')[0] + 'T12:00:00') : new Date();
-    const initialDia = entry ? entry.dia : getDayName(initialDate);
+    const initialDate = entry ? parseFecha(entry.fecha) : new Date();
 
     const [selectedDate, setSelectedDate] = useState<Date>(initialDate);
 
@@ -71,8 +62,7 @@ export function WorkEntryForm({
         resolver: zodResolver(workEntrySchema),
         defaultValues: entry
             ? {
-                  fecha: entry.fecha.split('T')[0],
-                  dia: entry.dia,
+                  fecha: entry.fecha,
                   entrada: entry.entrada,
                   salida: entry.salida,
                   ubicacion: entry.ubicacion,
@@ -81,8 +71,7 @@ export function WorkEntryForm({
                   observaciones: entry.observaciones || '',
               }
             : {
-                  fecha: new Date().toISOString().split('T')[0],
-                  dia: getDayName(new Date()),
+                  fecha: formatDate(new Date()),
                   entrada: '',
                   salida: '',
                   ubicacion: 'Oficina',
@@ -92,7 +81,7 @@ export function WorkEntryForm({
               },
     });
 
-    const diaValue = watch('dia');
+    const fechaValue = watch('fecha');
     const entradaValue = watch('entrada');
     const salidaValue = watch('salida');
     const entrada2Value = watch('entrada2');
@@ -101,74 +90,53 @@ export function WorkEntryForm({
     const handleDateSelect = (date: Date | undefined) => {
         if (date) {
             setSelectedDate(date);
-            const fechaStr = format(date, 'yyyy-MM-dd');
-            const dia = getDayName(date);
-            setValue('fecha', fechaStr);
-            setValue('dia', dia);
+            setValue('fecha', formatDate(date));
             setDateOpen(false);
         }
     };
 
-    // Calcula horasLaborales automáticamente según el día
-    function getJornadaMinutos(dia: string): number {
-        const d = dia.toLowerCase();
-        if (d === 'domingo') return 0;
-        if (d === 'sábado' || d === 'sabado') {
-            return trabajaSabados ? 4 * 60 : 0;
-        }
-        return horasJornada * 60;
-    }
-
     const onSubmit = async (data: WorkEntryFormData) => {
         setSubmitting(true);
+        setServerError('');
         try {
-            const turno1 = calculateTimeDiff(data.entrada, data.salida);
-            const turno2 =
-                data.entrada2 && data.salida2 ? calculateTimeDiff(data.entrada2, data.salida2) : 0;
-
-            const totalMinutes = turno1 + turno2;
-            const jornadaMin = getJornadaMinutos(data.dia);
-            const extras = calculateExtras(totalMinutes, jornadaMin, data.dia, trabajaSabados);
-
-            const payload = {
-                fecha: new Date(data.fecha + 'T12:00:00'),
-                dia: data.dia,
-                entrada: data.entrada,
-                salida: data.salida,
-                horasTurno: turno1,
-                horasLaborales: jornadaMin,
-                horasExtras: extras,
-                ubicacion: data.ubicacion,
-                entrada2: data.entrada2,
-                salida2: data.salida2,
-                horasTurno2: turno2,
-                observaciones: data.observaciones,
-            };
-
-            const url = entry ? `/api/work-entries/${entry._id}` : '/api/work-entries';
+            const url = entry ? `/api/work-entries/${entry.id}` : '/api/work-entries';
             const method = entry ? 'PUT' : 'POST';
 
             const res = await fetch(url, {
                 method,
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload),
+                body: JSON.stringify(data),
             });
 
             if (res.ok) {
                 onSuccess();
+            } else {
+                const body = await res.json().catch(() => null);
+                setServerError(body?.error ?? 'No se pudo guardar el registro');
             }
+        } catch {
+            setServerError('Sin conexión. Probá de nuevo.');
         } finally {
             setSubmitting(false);
         }
     };
 
-    const previewTurno1 =
-        entradaValue && salidaValue ? calculateTimeDiff(entradaValue, salidaValue) : 0;
-    const previewTurno2 =
-        entrada2Value && salida2Value ? calculateTimeDiff(entrada2Value, salida2Value) : 0;
-    const previewTotal = previewTurno1 + previewTurno2;
-    const previewJornada = getJornadaMinutos(diaValue || '');
-    const previewExtras = previewTotal > 0 ? Math.max(0, previewTotal - previewJornada) : 0;
+    // Editing on the same date keeps the workday it was recorded with (same rule as the API)
+    const jornada =
+        entry && entry.fecha === fechaValue
+            ? entry.horasLaborales
+            : jornadaDelDia(fechaValue, { horasJornada, trabajaSabados });
+    const preview = calcularHoras(
+        {
+            entrada: entradaValue,
+            salida: salidaValue,
+            entrada2: entrada2Value,
+            salida2: salida2Value,
+        },
+        jornada
+    );
+    const previewTotal = preview.horasTurno + preview.horasTurno2;
+    const previewSaldo = previewTotal - jornada;
 
     return (
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
@@ -200,7 +168,6 @@ export function WorkEntryForm({
                         </PopoverContent>
                     </Popover>
                     <input type="hidden" {...register('fecha')} />
-                    <input type="hidden" {...register('dia')} />
                     {errors.fecha && (
                         <p className="text-destructive text-xs">{errors.fecha.message}</p>
                     )}
@@ -265,6 +232,9 @@ export function WorkEntryForm({
                             placeholder="Hora de entrada"
                         />
                         <input type="hidden" {...register('entrada2')} />
+                        {errors.entrada2 && (
+                            <p className="text-destructive text-xs">{errors.entrada2.message}</p>
+                        )}
                     </div>
                     <div className="space-y-2">
                         <Label htmlFor="salida2">Salida 2</Label>
@@ -274,6 +244,9 @@ export function WorkEntryForm({
                             placeholder="Hora de salida"
                         />
                         <input type="hidden" {...register('salida2')} />
+                        {errors.salida2 && (
+                            <p className="text-destructive text-xs">{errors.salida2.message}</p>
+                        )}
                     </div>
                 </div>
             </div>
@@ -285,34 +258,24 @@ export function WorkEntryForm({
 
             {/* Preview */}
             {previewTotal > 0 && (
-                <div className="bg-muted space-y-1 rounded-md p-3 text-sm">
+                <div className="bg-muted flex items-center justify-between rounded-md p-3 text-sm">
                     <div>
-                        <span className="font-medium">Turno 1: </span>
-                        {Math.floor(previewTurno1 / 60)}h {previewTurno1 % 60}m
-                        {previewTurno2 > 0 && (
-                            <>
-                                <span className="mx-2">|</span>
-                                <span className="font-medium">Turno 2: </span>
-                                {Math.floor(previewTurno2 / 60)}h {previewTurno2 % 60}m
-                            </>
-                        )}
-                    </div>
-                    <div className="flex items-center justify-between">
-                        <span>
+                        <p>
                             <span className="font-medium">Total: </span>
-                            {Math.floor(previewTotal / 60)}h {previewTotal % 60}m
-                        </span>
-                        {previewExtras > 0 && (
-                            <span className="font-medium text-orange-600 dark:text-orange-400">
-                                +{Math.floor(previewExtras / 60)}h {previewExtras % 60}m extras
-                            </span>
-                        )}
+                            {minutesToDisplay(previewTotal)}
+                        </p>
+                        <p className="text-muted-foreground text-xs">
+                            Jornada: {minutesToDisplay(jornada)}
+                        </p>
                     </div>
-                    <div className="text-muted-foreground text-xs">
-                        Jornada: {Math.floor(previewJornada / 60)}h {previewJornada % 60}m
-                        {isWeekend(diaValue || '') && ' (fin de semana)'}
-                    </div>
+                    <p className="font-medium">Banco: {saldoToDisplay(previewSaldo)}</p>
                 </div>
+            )}
+
+            {serverError && (
+                <p role="alert" className="text-destructive text-sm">
+                    {serverError}
+                </p>
             )}
 
             <Button type="submit" className="w-full" disabled={submitting}>

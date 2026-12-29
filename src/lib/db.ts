@@ -1,27 +1,24 @@
-import mongoose from 'mongoose';
+import { Pool, types } from 'pg';
 
-const MONGODB_URI = process.env.MONGODB_URI!;
+// `date` columns stay as 'YYYY-MM-DD' strings: a JS Date would shift the day by timezone.
+types.setTypeParser(types.builtins.DATE, (v) => v);
 
-if (!MONGODB_URI) {
-    throw new Error('Define la variable de entorno MONGODB_URI');
+const globalForDb = globalThis as unknown as { pool?: Pool };
+
+// Reused across hot reloads and warm serverless invocations.
+export const db = (globalForDb.pool ??= new Pool({
+    connectionString: process.env.DATABASE_URL,
+    max: 5,
+    // Opening a connection takes about a second, a query about 60ms: keep them a little longer.
+    idleTimeoutMillis: 30_000,
+}));
+
+// Without a listener, an idle connection dropped by the server would crash the process.
+if (!db.listenerCount('error')) {
+    db.on('error', (err) => console.error('Conexión inactiva perdida:', err.message));
 }
 
-let cached = (global as any).mongoose as {
-    conn: typeof mongoose | null;
-    promise: Promise<typeof mongoose> | null;
-};
-
-if (!cached) {
-    cached = (global as any).mongoose = { conn: null, promise: null };
-}
-
-export async function connectDB() {
-    if (cached.conn) return cached.conn;
-
-    if (!cached.promise) {
-        cached.promise = mongoose.connect(MONGODB_URI);
-    }
-
-    cached.conn = await cached.promise;
-    return cached.conn;
+/** Postgres unique_violation: the row already exists. */
+export function isUniqueViolation(err: unknown): boolean {
+    return (err as { code?: string })?.code === '23505';
 }

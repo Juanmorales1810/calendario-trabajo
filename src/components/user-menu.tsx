@@ -1,6 +1,6 @@
 'use client';
 
-import { LogOutIcon, SettingsIcon, UserIcon } from 'lucide-react';
+import { LogOutIcon, SettingsIcon } from 'lucide-react';
 
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
@@ -13,6 +13,7 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useSession, signOut } from '@/lib/auth-client';
+import { borrarFichaje } from '@/lib/fichaje-local';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 
@@ -34,7 +35,9 @@ export default function UserMenu() {
     return (
         <DropdownMenu>
             <DropdownMenuTrigger asChild>
-                <Button className="h-auto p-0 hover:bg-transparent" variant="ghost">
+                <Button
+                    aria-label="Menú de usuario"
+                    className="h-auto p-0 hover:bg-transparent" variant="ghost">
                     <Avatar>
                         <AvatarFallback>{initials}</AvatarFallback>
                     </Avatar>
@@ -60,6 +63,7 @@ export default function UserMenu() {
                 <DropdownMenuItem
                     onClick={async () => {
                         await signOut();
+                        borrarFichaje();
                         router.push('/login');
                     }}>
                     <LogOutIcon aria-hidden="true" className="opacity-60" size={16} />

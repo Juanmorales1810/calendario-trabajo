@@ -1,9 +1,16 @@
 'use client';
 
-import { useState, useEffect, useCallback, Fragment } from 'react';
+import { useState, useEffect, useCallback, useLayoutEffect, useRef, Fragment } from 'react';
 import { Button } from '@/components/ui/button';
 import { LogIn, LogOut, Play, Square, Clock } from 'lucide-react';
 import { toast } from 'sonner';
+import {
+    guardarFichaje,
+    leerFichaje,
+    type ClockState,
+    type ClockStatus,
+} from '@/lib/fichaje-local';
+import { formatDate } from '@/lib/time-utils';
 import { cn } from '@/lib/utils';
 
 const IDB_DB = 'horaswork-sync';
@@ -21,26 +28,38 @@ function openSyncDB(): Promise<IDBDatabase> {
     });
 }
 
-async function queueClockAction(action: string, clientTime: string): Promise<void> {
+async function queueClockAction(
+    action: string,
+    clientTime: string,
+    clientDate: string
+): Promise<void> {
     const db = await openSyncDB();
     return new Promise((resolve, reject) => {
         const tx = db.transaction(IDB_STORE, 'readwrite');
-        const req = tx.objectStore(IDB_STORE).put({ id: Date.now(), action, clientTime });
+        const req = tx
+            .objectStore(IDB_STORE)
+            .put({ id: Date.now(), action, clientTime, clientDate });
         req.onsuccess = () => resolve();
         req.onerror = (e) => reject((e.target as IDBRequest).error);
     });
 }
 
-type ClockStatus = 'idle' | 'clocked-in' | 'between-shifts' | 'clocked-in-2' | 'done';
-
-interface ClockState {
-    status: ClockStatus;
-    entrada?: string;
-    salida?: string;
-    entrada2?: string;
-    salida2?: string;
-    entryId?: string;
+/** What the card shows right after a tap, before the server confirms it. */
+function aplicarAccion(state: ClockState, action: string, hora: string): ClockState {
+    switch (action) {
+        case 'clock-in':
+            return { status: 'clocked-in', entrada: hora };
+        case 'clock-out':
+            return { ...state, status: 'between-shifts', salida: hora };
+        case 'clock-in-2':
+            return { ...state, status: 'clocked-in-2', entrada2: hora };
+        default:
+            return { ...state, status: 'done', salida2: hora };
+    }
 }
+
+/** Taps this close to a state change were aimed at the previous button. */
+const GRACIA_MS = 700;
 
 interface ClockButtonProps {
     onClockAction?: () => void;
@@ -50,6 +69,23 @@ export function ClockButton({ onClockAction }: ClockButtonProps) {
     const [state, setState] = useState<ClockState>({ status: 'idle' });
     const [loading, setLoading] = useState(false);
     const [currentTime, setCurrentTime] = useState('');
+    // Bumped on every tap: a status request that started before it is outdated.
+    const version = useRef(0);
+    const cambiadoEn = useRef(0);
+    const statusVisto = useRef(state.status);
+
+    useEffect(() => {
+        if (statusVisto.current === state.status) return;
+        statusVisto.current = state.status;
+        cambiadoEn.current = Date.now();
+    }, [state.status]);
+
+    // Last known state of this device, painted before the server answers
+    useLayoutEffect(() => {
+        const guardado = leerFichaje();
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage does not exist while prerendering
+        if (guardado) setState(guardado);
+    }, []);
 
     // Live clock
     useEffect(() => {
@@ -69,14 +105,20 @@ export function ClockButton({ onClockAction }: ClockButtonProps) {
     }, []);
 
     const fetchStatus = useCallback(async () => {
+        const pedida = version.current;
         try {
-            const res = await fetch('/api/clock');
+            const now = new Date();
+            const res = await fetch(
+                `/api/clock?fecha=${formatDate(now)}&hora=${now.toTimeString().slice(0, 5)}`
+            );
             if (res.ok) {
-                const data = await res.json();
+                const data: ClockState = await res.json();
+                if (pedida !== version.current) return;
                 setState(data);
+                guardarFichaje(data);
             }
         } catch {
-            // silenced
+            // Offline: keep the last known state
         }
     }, []);
 
@@ -100,47 +142,63 @@ export function ClockButton({ onClockAction }: ClockButtonProps) {
 
     const handleAction = useCallback(
         async (action: string) => {
+            if (Date.now() - cambiadoEn.current < GRACIA_MS) return;
+            version.current++;
             setLoading(true);
+            const previo = state;
             const now = new Date();
             const hh = now.getHours().toString().padStart(2, '0');
             const mm = now.getMinutes().toString().padStart(2, '0');
             const clientTime = `${hh}:${mm}`;
+            const clientDate = formatDate(now);
+            const optimista = aplicarAccion(previo, action, clientTime);
+            setState(optimista);
             try {
                 const res = await fetch('/api/clock', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ action, clientTime }),
+                    body: JSON.stringify({ action, clientTime, clientDate }),
                 });
                 if (res.ok) {
                     const data = await res.json();
                     setState(data);
+                    cambiadoEn.current = Date.now(); // a double tap must not clock out
+                    guardarFichaje(data);
                     onClockAction?.();
+                } else {
+                    const body = await res.json().catch(() => null);
+                    toast.error(body?.error ?? 'No se pudo registrar el fichaje');
+                    setState(previo);
+                    fetchStatus();
                 }
             } catch {
                 // Network error — queue for background sync
                 try {
-                    await queueClockAction(action, clientTime);
                     if ('serviceWorker' in navigator && 'SyncManager' in window) {
+                        await queueClockAction(action, clientTime, clientDate);
                         const reg = await navigator.serviceWorker.ready;
                         await (
                             reg as ServiceWorkerRegistration & {
                                 sync: { register(tag: string): Promise<void> };
                             }
                         ).sync.register(SYNC_TAG);
+                        guardarFichaje(optimista);
                         toast.info('Sin conexión. El fichaje se enviará en cuanto vuelva la red.');
                     } else {
+                        setState(previo);
                         toast.error(
                             'Sin conexión y sincronización no disponible en este navegador.'
                         );
                     }
                 } catch {
+                    setState(previo);
                     toast.error('Error al registrar el fichaje.');
                 }
             } finally {
                 setLoading(false);
             }
         },
-        [onClockAction]
+        [state, onClockAction, fetchStatus]
     );
 
     const statusConfig: Record<
@@ -262,7 +320,7 @@ export function ClockButton({ onClockAction }: ClockButtonProps) {
                         size="lg"
                         className="w-full min-w-[180px] sm:w-auto">
                         <Icon className="mr-2 h-4 w-4" />
-                        {loading ? 'Procesando...' : config.actionLabel}
+                        {loading ? 'Guardando...' : config.actionLabel}
                     </Button>
                 ) : (
                     <div className="flex flex-col items-center gap-1.5 sm:items-end">
@@ -278,7 +336,7 @@ export function ClockButton({ onClockAction }: ClockButtonProps) {
                                 size="sm"
                                 className="text-muted-foreground hover:text-foreground">
                                 <Icon className="mr-1.5 h-3.5 w-3.5" />
-                                {loading ? 'Procesando...' : config.actionLabel}
+                                {loading ? 'Guardando...' : config.actionLabel}
                             </Button>
                         )}
                     </div>
@@ -299,7 +357,9 @@ export function ClockButton({ onClockAction }: ClockButtonProps) {
                         )}
                         <div
                             title={
-                                step.value ? `${step.label}: ${step.value}` : `${step.label}: pendiente`
+                                step.value
+                                    ? `${step.label}: ${step.value}`
+                                    : `${step.label}: pendiente`
                             }
                             className={cn(
                                 'flex h-6 min-w-11 items-center justify-center rounded-full border px-1.5 font-mono text-[10px] font-medium tabular-nums',

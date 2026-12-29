@@ -13,8 +13,11 @@ import { ClockIcon } from 'lucide-react';
 import Link from 'next/link';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { Loading02Icon } from '@hugeicons/core-free-icons';
-import PixelBlast from '@/components/PixelBlast';
+import dynamic from 'next/dynamic';
 import { getLiquidGlassFilter, supportsBackdropFilterUrl } from '@/lib/liquid-glass';
+
+// Decorative and heavy (three.js): never holds back the form
+const PixelBlast = dynamic(() => import('@/components/PixelBlast'), { ssr: false });
 
 const GLASS_RADIUS = 12; // matches Card's rounded-xl
 

@@ -3,7 +3,18 @@
 import { useSession } from '@/lib/auth-client';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, useCallback, useMemo } from 'react';
-import { minutesToDisplay, calculateSalaryEstimate } from '@/lib/time-utils';
+import { toast } from 'sonner';
+import {
+    calculateSalaryEstimate,
+    estaCerrado,
+    getDayName,
+    minutesToDisplay,
+    parseFecha,
+    saldoDelDia,
+    saldoToDisplay,
+    sumaPorTipo,
+} from '@/lib/time-utils';
+import type { Banco, UserSettings, WorkEntry } from '@/lib/types';
 import { BarChart3, Clock, TrendingUp, DollarSign, Download } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, XAxis, Pie, PieChart, Cell, Label as RechartsLabel } from 'recharts';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -33,26 +44,6 @@ const weeklyChartConfig = {
     extra: { label: 'Horas extras', theme: { light: '#d97706', dark: '#fbbf24' } },
 } satisfies ChartConfig;
 
-interface WorkEntry {
-    _id: string;
-    fecha: string;
-    dia: string;
-    entrada: string;
-    salida: string;
-    horasTurno: number;
-    horasLaborales: number;
-    horasExtras: number;
-    ubicacion: string;
-    horasTurno2: number;
-    observaciones?: string;
-}
-
-interface UserSettingsData {
-    salarioMensual: number;
-    horasJornada: number;
-    moneda: string;
-}
-
 const meses = [
     'Enero',
     'Febrero',
@@ -74,7 +65,8 @@ export default function ReportesPage() {
     const { data: session, isPending } = useSession();
     const router = useRouter();
     const [entries, setEntries] = useState<WorkEntry[]>([]);
-    const [settings, setSettings] = useState<UserSettingsData | null>(null);
+    const [settings, setSettings] = useState<UserSettings | null>(null);
+    const [banco, setBanco] = useState<Banco | null>(null);
     const [selectedMonth, setSelectedMonth] = useState(() => new Date().getMonth() + 1);
     const [selectedYear, setSelectedYear] = useState(() => new Date().getFullYear());
     const [loading, setLoading] = useState(true);
@@ -88,14 +80,18 @@ export default function ReportesPage() {
     const fetchData = useCallback(async () => {
         setLoading(true);
         try {
-            const [entriesRes, settingsRes] = await Promise.all([
-                fetch(`/api/work-entries?mes=${selectedMonth}&anio=${selectedYear}`),
+            const periodo = `mes=${selectedMonth}&anio=${selectedYear}`;
+            const [entriesRes, bancoRes, settingsRes] = await Promise.all([
+                fetch(`/api/work-entries?${periodo}`),
+                fetch(`/api/banco?${periodo}`),
                 fetch('/api/settings'),
             ]);
             if (entriesRes.ok) setEntries(await entriesRes.json());
+            if (bancoRes.ok) setBanco(await bancoRes.json());
             if (settingsRes.ok) setSettings(await settingsRes.json());
+            if (!entriesRes.ok || !bancoRes.ok || !settingsRes.ok) throw new Error();
         } catch {
-            // silenced
+            toast.error('No se pudieron cargar los reportes');
         } finally {
             setLoading(false);
         }
@@ -130,12 +126,12 @@ export default function ReportesPage() {
             t1 += eT1;
             t2 += eT2;
             extras += e.horasExtras || 0;
-            laborales += e.horasLaborales || 0;
+            if (estaCerrado(e)) laborales += e.horasLaborales;
             if (eT1 > 0 || eT2 > 0) dias++;
 
-            const date = new Date(e.fecha);
+            const date = parseFecha(e.fecha);
             const weekStart = new Date(date);
-            weekStart.setDate(date.getDate() - date.getDay() + 1);
+            weekStart.setDate(date.getDate() - ((date.getDay() + 6) % 7));
             const key = weekStart.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit' });
             if (!weekly[key]) weekly[key] = { horas: 0, extras: 0, dias: 0 };
             weekly[key].horas += eT1 + eT2;
@@ -219,8 +215,8 @@ export default function ReportesPage() {
             ? calculateSalaryEstimate(
                   settings.salarioMensual,
                   settings.horasJornada,
-                  totalLaborales,
-                  totalExtras
+                  totalLaborales + sumaPorTipo(banco?.movimientos ?? [], 'compensacion'),
+                  sumaPorTipo(banco?.movimientos ?? [], 'pago')
               )
             : null;
 
@@ -287,7 +283,7 @@ export default function ReportesPage() {
             'Salida',
             'Turno',
             'Laboral',
-            'Extras',
+            'Banco',
             'Ubicación',
             'Turno 2',
             'Observaciones',
@@ -305,7 +301,7 @@ export default function ReportesPage() {
 
         // Data rows
         entries.forEach((e, idx) => {
-            const fecha = new Date(e.fecha).toLocaleDateString('es-ES', {
+            const fecha = parseFecha(e.fecha).toLocaleDateString('es-ES', {
                 day: '2-digit',
                 month: '2-digit',
                 year: 'numeric',
@@ -313,12 +309,12 @@ export default function ReportesPage() {
             const row = ws.getRow(4 + idx);
             const values = [
                 fecha,
-                e.dia,
+                getDayName(e.fecha),
                 e.entrada || '-',
                 e.salida || '-',
                 minutesToDisplay(e.horasTurno),
                 minutesToDisplay(e.horasLaborales),
-                minutesToDisplay(e.horasExtras),
+                saldoToDisplay(saldoDelDia(e)),
                 e.ubicacion || '-',
                 e.horasTurno2 > 0 ? minutesToDisplay(e.horasTurno2) : '-',
                 e.observaciones || '-',
@@ -351,7 +347,7 @@ export default function ReportesPage() {
             '',
             minutesToDisplay(totalTurno1),
             minutesToDisplay(totalLaborales),
-            minutesToDisplay(totalExtras),
+            saldoToDisplay(entries.reduce((sum, e) => sum + saldoDelDia(e), 0)),
             '',
             minutesToDisplay(totalTurno2),
             '',
@@ -410,6 +406,7 @@ export default function ReportesPage() {
             ['Horas laborales', minutesToDisplay(totalLaborales)],
             ['Horas extras', minutesToDisplay(totalExtras)],
             ['Promedio diario', minutesToDisplay(Math.round(avgHorasPerDay))],
+            ['Saldo actual del banco', saldoToDisplay(banco?.saldo ?? 0)],
         ];
 
         summaryItems.forEach(([label, val], idx) => {
@@ -457,7 +454,7 @@ export default function ReportesPage() {
                 ['Salario/hora', `${moneda} ${salary.salarioHora.toLocaleString('es-ES')}`],
                 ['Salario/día', `${moneda} ${salary.salarioDiario.toLocaleString('es-ES')}`],
                 ['Salario base mes', `${moneda} ${salary.salarioBase.toLocaleString('es-ES')}`],
-                ['Pago extras (x1.5)', `${moneda} ${salary.pagoExtras.toLocaleString('es-ES')}`],
+                ['Extras cobradas', `${moneda} ${salary.pagoExtras.toLocaleString('es-ES')}`],
             ];
             salaryItems.forEach(([label, val], idx) => {
                 const row = wsR.getRow(salaryStartRow + idx);
@@ -604,6 +601,7 @@ export default function ReportesPage() {
             `Total horas: ${minutesToDisplay(totalTrabajadas)}`,
             `Horas extras: ${minutesToDisplay(totalExtras)}`,
             `Promedio diario: ${minutesToDisplay(Math.round(avgHorasPerDay))}`,
+            `Saldo actual del banco: ${saldoToDisplay(banco?.saldo ?? 0).replace('−', '-')}`,
         ];
         if (salary) {
             summaryLines.push(
@@ -621,26 +619,26 @@ export default function ReportesPage() {
                 'Salida',
                 'Turno',
                 'Laboral',
-                'Extras',
+                'Banco',
                 'Ubicación',
                 'Turno 2',
                 'Obs.',
             ],
         ];
         const tableBody = entries.map((e) => {
-            const fecha = new Date(e.fecha).toLocaleDateString('es-ES', {
+            const fecha = parseFecha(e.fecha).toLocaleDateString('es-ES', {
                 day: '2-digit',
                 month: '2-digit',
                 year: 'numeric',
             });
             return [
                 fecha,
-                e.dia,
+                getDayName(e.fecha),
                 e.entrada || '-',
                 e.salida || '-',
                 minutesToDisplay(e.horasTurno),
                 minutesToDisplay(e.horasLaborales),
-                minutesToDisplay(e.horasExtras),
+                saldoToDisplay(saldoDelDia(e)),
                 e.ubicacion || '-',
                 e.horasTurno2 > 0 ? minutesToDisplay(e.horasTurno2) : '-',
                 e.observaciones || '-',
@@ -717,12 +715,12 @@ export default function ReportesPage() {
                     <Select
                         value={selectedMonth.toString()}
                         onValueChange={(v) => setSelectedMonth(Number(v))}>
-                        <SelectTrigger className="w-[150px]">
+                        <SelectTrigger aria-label="Mes" className="w-[150px]">
                             <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
                             {meses.map((mes, i) => (
-                                <SelectItem key={i} value={(i + 1).toString()}>
+                                <SelectItem key={mes} value={(i + 1).toString()}>
                                     {mes}
                                 </SelectItem>
                             ))}
@@ -731,7 +729,7 @@ export default function ReportesPage() {
                     <Select
                         value={selectedYear.toString()}
                         onValueChange={(v) => setSelectedYear(Number(v))}>
-                        <SelectTrigger className="w-[100px]">
+                        <SelectTrigger aria-label="Año" className="w-[100px]">
                             <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -843,7 +841,7 @@ export default function ReportesPage() {
                                 </div>
                                 <div className="bg-muted/50 rounded-md p-4">
                                     <p className="text-muted-foreground text-xs">
-                                        Pago extras (x1.5)
+                                        Extras cobradas
                                     </p>
                                     <p className="mt-1 text-lg font-bold text-amber-600 dark:text-amber-400">
                                         {moneda} {salary.pagoExtras.toLocaleString('es-ES')}
