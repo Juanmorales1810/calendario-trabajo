@@ -7,6 +7,9 @@ import { WorkEntryForm } from '@/components/work-entry-form';
 import { WorkEntryTable } from '@/components/work-entry-table';
 import { MonthlySummary } from '@/components/monthly-summary';
 import { ClockButton } from '@/components/clock-button';
+import { BancoHoras } from '@/components/banco-horas';
+import { toast } from 'sonner';
+import type { Banco, UserSettings, WorkEntry } from '@/lib/types';
 import { Clock, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -24,29 +27,6 @@ import {
     SelectTrigger,
     SelectValue,
 } from '@/components/ui/select';
-
-interface WorkEntry {
-    _id: string;
-    fecha: string;
-    dia: string;
-    entrada: string;
-    salida: string;
-    horasTurno: number;
-    horasLaborales: number;
-    horasExtras: number;
-    ubicacion: string;
-    entrada2?: string;
-    salida2?: string;
-    horasTurno2: number;
-    observaciones?: string;
-}
-
-interface UserSettingsData {
-    salarioMensual: number;
-    horasJornada: number;
-    trabajaSabados: boolean;
-    moneda: string;
-}
 
 const meses = [
     'Enero',
@@ -69,7 +49,8 @@ export default function DashboardPage() {
     const { data: session, isPending } = useSession();
     const router = useRouter();
     const [entries, setEntries] = useState<WorkEntry[]>([]);
-    const [settings, setSettings] = useState<UserSettingsData | null>(null);
+    const [settings, setSettings] = useState<UserSettings | null>(null);
+    const [banco, setBanco] = useState<Banco | null>(null);
     const [selectedMonth, setSelectedMonth] = useState(() => new Date().getMonth() + 1);
     const [selectedYear, setSelectedYear] = useState(() => new Date().getFullYear());
     const [dialogOpen, setDialogOpen] = useState(false);
@@ -84,14 +65,18 @@ export default function DashboardPage() {
 
     const fetchData = useCallback(async () => {
         try {
-            const [entriesRes, settingsRes] = await Promise.all([
-                fetch(`/api/work-entries?mes=${selectedMonth}&anio=${selectedYear}`),
+            const periodo = `mes=${selectedMonth}&anio=${selectedYear}`;
+            const [entriesRes, bancoRes, settingsRes] = await Promise.all([
+                fetch(`/api/work-entries?${periodo}`),
+                fetch(`/api/banco?${periodo}`),
                 fetch('/api/settings'),
             ]);
             if (entriesRes.ok) setEntries(await entriesRes.json());
+            if (bancoRes.ok) setBanco(await bancoRes.json());
             if (settingsRes.ok) setSettings(await settingsRes.json());
+            if (!entriesRes.ok || !bancoRes.ok || !settingsRes.ok) throw new Error();
         } catch {
-            // silenced
+            toast.error('No se pudieron cargar tus datos');
         } finally {
             setLoading(false);
         }
@@ -114,8 +99,14 @@ export default function DashboardPage() {
 
     const handleDelete = useCallback(
         async (id: string) => {
-            const res = await fetch(`/api/work-entries/${id}`, { method: 'DELETE' });
-            if (res.ok) fetchData();
+            if (!confirm('¿Eliminar este registro? No se puede deshacer.')) return;
+            try {
+                const res = await fetch(`/api/work-entries/${id}`, { method: 'DELETE' });
+                if (!res.ok) throw new Error();
+                fetchData();
+            } catch {
+                toast.error('No se pudo eliminar el registro');
+            }
         },
         [fetchData]
     );
@@ -202,17 +193,28 @@ export default function DashboardPage() {
             {/* Clock In/Out */}
             <ClockButton onClockAction={fetchData} />
 
+            {/* Time bank */}
+            {banco && settings && (
+                <BancoHoras
+                    banco={banco}
+                    entries={entries}
+                    settings={settings}
+                    mesLabel={`${meses[selectedMonth - 1]} ${selectedYear}`}
+                    onChange={fetchData}
+                />
+            )}
+
             {/* Month/Year filter */}
             <div className="flex items-center gap-3">
                 <Select
                     value={selectedMonth.toString()}
                     onValueChange={(v) => setSelectedMonth(Number(v))}>
-                    <SelectTrigger className="w-[150px]">
+                    <SelectTrigger aria-label="Mes" className="w-[150px]">
                         <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
                         {meses.map((mes, i) => (
-                            <SelectItem key={i} value={(i + 1).toString()}>
+                            <SelectItem key={mes} value={(i + 1).toString()}>
                                 {mes}
                             </SelectItem>
                         ))}
@@ -221,7 +223,7 @@ export default function DashboardPage() {
                 <Select
                     value={selectedYear.toString()}
                     onValueChange={(v) => setSelectedYear(Number(v))}>
-                    <SelectTrigger className="w-[100px]">
+                    <SelectTrigger aria-label="Año" className="w-[100px]">
                         <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -235,7 +237,11 @@ export default function DashboardPage() {
             </div>
 
             {/* Monthly Summary */}
-            <MonthlySummary entries={entries} settings={settings} />
+            <MonthlySummary
+                entries={entries}
+                settings={settings}
+                movimientos={banco?.movimientos ?? []}
+            />
 
             {/* Table */}
             <WorkEntryTable

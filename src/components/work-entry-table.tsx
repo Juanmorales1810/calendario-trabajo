@@ -1,7 +1,8 @@
 'use client';
 
 import { memo } from 'react';
-import { minutesToDisplay } from '@/lib/time-utils';
+import { getDayName, minutesToDisplay, parseFecha, saldoDelDia, saldoToDisplay } from '@/lib/time-utils';
+import type { WorkEntry } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import {
     Table,
@@ -12,22 +13,6 @@ import {
     TableRow,
 } from '@/components/ui/table';
 import { Edit2, Trash2 } from 'lucide-react';
-
-interface WorkEntry {
-    _id: string;
-    fecha: string;
-    dia: string;
-    entrada: string;
-    salida: string;
-    horasTurno: number;
-    horasLaborales: number;
-    horasExtras: number;
-    ubicacion: string;
-    entrada2?: string;
-    salida2?: string;
-    horasTurno2: number;
-    observaciones?: string;
-}
 
 interface WorkEntryTableProps {
     entries: WorkEntry[];
@@ -72,7 +57,7 @@ export const WorkEntryTable = memo(function WorkEntryTable({
                         <TableHead className="px-4 py-3">Salida</TableHead>
                         <TableHead className="px-4 py-3">Turno</TableHead>
                         {/* <TableHead className="px-4 py-3">Laboral</TableHead> */}
-                        <TableHead className="px-4 py-3">Extras</TableHead>
+                        <TableHead className="px-4 py-3">Banco</TableHead>
                         {/* <TableHead className="px-4 py-3">Ubicación</TableHead> */}
                         <TableHead className="px-4 py-3">Turno 2</TableHead>
                         {/* <TableHead className="px-4 py-3">Obs.</TableHead> */}
@@ -81,14 +66,15 @@ export const WorkEntryTable = memo(function WorkEntryTable({
                 </TableHeader>
                 <TableBody>
                     {entries.map((entry) => {
-                        const fecha = new Date(entry.fecha);
+                        const fecha = parseFecha(entry.fecha);
+                        const saldo = saldoDelDia(entry);
                         const isWeekend = fecha.getDay() === 0 || fecha.getDay() === 6;
 
                         return (
                             <TableRow
-                                key={entry._id}
+                                key={entry.id}
                                 className={`${isWeekend ? 'bg-muted/30' : ''} ${
-                                    entry.horasExtras > 0 ? 'border-l-2 border-l-amber-500' : ''
+                                    saldo > 0 ? 'border-l-2 border-l-amber-500' : ''
                                 }`}>
                                 <TableCell className="px-4 py-2.5">
                                     {fecha.toLocaleDateString('es-ES', {
@@ -97,7 +83,7 @@ export const WorkEntryTable = memo(function WorkEntryTable({
                                     })}
                                 </TableCell>
                                 <TableCell className="px-4 py-2.5 capitalize">
-                                    {entry.dia}
+                                    {getDayName(entry.fecha)}
                                 </TableCell>
                                 <TableCell className="px-4 py-2.5">
                                     {entry.entrada || '-'}
@@ -112,11 +98,13 @@ export const WorkEntryTable = memo(function WorkEntryTable({
                                 <TableCell className="px-4 py-2.5">
                                     <span
                                         className={
-                                            entry.horasExtras > 0
-                                                ? 'font-medium text-amber-600 dark:text-amber-400'
-                                                : 'text-muted-foreground'
+                                            saldo > 0
+                                                ? 'font-medium text-amber-700 dark:text-amber-400'
+                                                : saldo < 0
+                                                  ? 'text-destructive font-medium'
+                                                  : 'text-muted-foreground'
                                         }>
-                                        {minutesToDisplay(entry.horasExtras)}
+                                        {saldoToDisplay(saldo)}
                                     </span>
                                 </TableCell>
                                 {/* <TableCell className="px-4 py-2.5">
@@ -135,15 +123,17 @@ export const WorkEntryTable = memo(function WorkEntryTable({
                                         <Button
                                             variant="ghost"
                                             size="icon"
-                                            className="h-7 w-7"
+                                            aria-label={`Editar registro del ${entry.fecha}`}
+                                            className="h-9 w-9"
                                             onClick={() => onEdit(entry)}>
                                             <Edit2 className="h-3.5 w-3.5" />
                                         </Button>
                                         <Button
                                             variant="ghost"
                                             size="icon"
-                                            className="text-destructive hover:text-destructive h-7 w-7"
-                                            onClick={() => onDelete(entry._id)}>
+                                            aria-label={`Eliminar registro del ${entry.fecha}`}
+                                            className="text-destructive hover:text-destructive h-9 w-9"
+                                            onClick={() => onDelete(entry.id)}>
                                             <Trash2 className="h-3.5 w-3.5" />
                                         </Button>
                                     </div>

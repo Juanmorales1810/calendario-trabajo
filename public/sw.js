@@ -1,5 +1,5 @@
 // ━━━ Cache versioning ━━━
-const CACHE_VERSION = 'v1';
+const CACHE_VERSION = 'v2';
 const PRECACHE_NAME = `precache-${CACHE_VERSION}`;
 const RUNTIME_NAME = `runtime-${CACHE_VERSION}`;
 
@@ -209,7 +209,7 @@ async function replayPendingClockActions() {
             const res = await fetch('/api/clock', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: action.action, clientTime: action.clientTime }),
+                body: JSON.stringify({ action: action.action, clientTime: action.clientTime, clientDate: action.clientDate }),
             });
             if (res.ok || res.status === 400) {
                 // 400 means duplicate (already clocked in) — safe to discard

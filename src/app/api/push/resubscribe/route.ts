@@ -1,36 +1,25 @@
-import { auth } from '@/lib/auth';
-import { connectDB } from '@/lib/db';
-import { PushSubscriptionModel } from '@/models/push-subscription';
-import { headers } from 'next/headers';
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { deletePushSubscription, savePushSubscription } from '@/lib/push';
+import { pushSubscriptionSchema } from '@/lib/schemas';
+import { badRequest, getUser, unauthorized } from '@/lib/session';
 
-async function getUser() {
-    const session = await auth.api.getSession({ headers: await headers() });
-    return session?.user;
-}
+const resubscribeSchema = z.object({
+    old: pushSubscriptionSchema.pick({ endpoint: true }).nullable(),
+    new: pushSubscriptionSchema,
+});
 
 /**
  * POST /api/push/resubscribe
  * Called by the SW's `pushsubscriptionchange` event to replace an expired subscription.
  */
 export async function POST(req: NextRequest) {
-    const [user, , body] = await Promise.all([getUser(), connectDB(), req.json()]);
-    if (!user) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const { data, error } = resubscribeSchema.safeParse(await req.json().catch(() => null));
+    if (error) return badRequest('Suscripción inválida');
 
-    const { old: oldSub, new: newSub } = body as {
-        old: { endpoint: string } | null;
-        new: { endpoint: string; keys: { p256dh: string; auth: string } };
-    };
-
-    if (oldSub?.endpoint) {
-        await PushSubscriptionModel.deleteOne({ userId: user.id, endpoint: oldSub.endpoint });
-    }
-
-    await PushSubscriptionModel.findOneAndUpdate(
-        { userId: user.id, endpoint: newSub.endpoint },
-        { userId: user.id, endpoint: newSub.endpoint, keys: newSub.keys },
-        { upsert: true }
-    );
-
+    if (data.old) await deletePushSubscription(user.id, data.old.endpoint);
+    await savePushSubscription(user.id, data.new);
     return NextResponse.json({ ok: true });
 }

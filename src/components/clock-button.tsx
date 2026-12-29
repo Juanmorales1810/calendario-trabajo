@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, Fragment } from 'react';
 import { Button } from '@/components/ui/button';
 import { LogIn, LogOut, Play, Square, Clock } from 'lucide-react';
 import { toast } from 'sonner';
+import { formatDate } from '@/lib/time-utils';
 import { cn } from '@/lib/utils';
 
 const IDB_DB = 'horaswork-sync';
@@ -21,11 +22,15 @@ function openSyncDB(): Promise<IDBDatabase> {
     });
 }
 
-async function queueClockAction(action: string, clientTime: string): Promise<void> {
+async function queueClockAction(
+    action: string,
+    clientTime: string,
+    clientDate: string
+): Promise<void> {
     const db = await openSyncDB();
     return new Promise((resolve, reject) => {
         const tx = db.transaction(IDB_STORE, 'readwrite');
-        const req = tx.objectStore(IDB_STORE).put({ id: Date.now(), action, clientTime });
+        const req = tx.objectStore(IDB_STORE).put({ id: Date.now(), action, clientTime, clientDate });
         req.onsuccess = () => resolve();
         req.onerror = (e) => reject((e.target as IDBRequest).error);
     });
@@ -70,7 +75,10 @@ export function ClockButton({ onClockAction }: ClockButtonProps) {
 
     const fetchStatus = useCallback(async () => {
         try {
-            const res = await fetch('/api/clock');
+            const now = new Date();
+            const res = await fetch(
+                `/api/clock?fecha=${formatDate(now)}&hora=${now.toTimeString().slice(0, 5)}`
+            );
             if (res.ok) {
                 const data = await res.json();
                 setState(data);
@@ -105,21 +113,26 @@ export function ClockButton({ onClockAction }: ClockButtonProps) {
             const hh = now.getHours().toString().padStart(2, '0');
             const mm = now.getMinutes().toString().padStart(2, '0');
             const clientTime = `${hh}:${mm}`;
+            const clientDate = formatDate(now);
             try {
                 const res = await fetch('/api/clock', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ action, clientTime }),
+                    body: JSON.stringify({ action, clientTime, clientDate }),
                 });
                 if (res.ok) {
                     const data = await res.json();
                     setState(data);
                     onClockAction?.();
+                } else {
+                    const body = await res.json().catch(() => null);
+                    toast.error(body?.error ?? 'No se pudo registrar el fichaje');
+                    fetchStatus();
                 }
             } catch {
                 // Network error — queue for background sync
                 try {
-                    await queueClockAction(action, clientTime);
+                    await queueClockAction(action, clientTime, clientDate);
                     if ('serviceWorker' in navigator && 'SyncManager' in window) {
                         const reg = await navigator.serviceWorker.ready;
                         await (
@@ -140,7 +153,7 @@ export function ClockButton({ onClockAction }: ClockButtonProps) {
                 setLoading(false);
             }
         },
-        [onClockAction]
+        [onClockAction, fetchStatus]
     );
 
     const statusConfig: Record<

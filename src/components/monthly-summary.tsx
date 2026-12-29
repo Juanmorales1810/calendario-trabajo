@@ -1,37 +1,24 @@
 'use client';
 
 import { memo, useMemo } from 'react';
-import { minutesToDisplay, calculateSalaryEstimate } from '@/lib/time-utils';
+import { minutesToDisplay, calculateSalaryEstimate, estaCerrado, sumaPorTipo } from '@/lib/time-utils';
 import { Clock, DollarSign, TrendingUp, Calendar } from 'lucide-react';
 import { cn } from '@/lib/utils';
-
-interface WorkEntry {
-    _id: string;
-    horasTurno: number;
-    horasLaborales: number;
-    horasExtras: number;
-    horasTurno2: number;
-}
-
-interface UserSettingsData {
-    salarioMensual: number;
-    horasJornada: number;
-    moneda: string;
-}
+import type { Movimiento, UserSettings, WorkEntry } from '@/lib/types';
 
 interface MonthlySummaryProps {
     entries: WorkEntry[];
-    settings: UserSettingsData | null;
+    settings: UserSettings | null;
+    movimientos: Movimiento[];
 }
 
 export const MonthlySummary = memo(function MonthlySummary({
     entries,
     settings,
+    movimientos,
 }: MonthlySummaryProps) {
     // js-combine-iterations: single pass instead of 4 reduce + 1 filter
     const {
-        totalTurno1,
-        totalTurno2,
         totalTrabajadas,
         totalExtras,
         totalLaborales,
@@ -48,12 +35,10 @@ export const MonthlySummary = memo(function MonthlySummary({
             t1 += eT1;
             t2 += eT2;
             extras += e.horasExtras || 0;
-            laborales += e.horasLaborales || 0;
+            if (estaCerrado(e)) laborales += e.horasLaborales;
             if (eT1 > 0 || eT2 > 0) dias++;
         }
         return {
-            totalTurno1: t1,
-            totalTurno2: t2,
             totalTrabajadas: t1 + t2,
             totalExtras: extras,
             totalLaborales: laborales,
@@ -66,8 +51,8 @@ export const MonthlySummary = memo(function MonthlySummary({
             ? calculateSalaryEstimate(
                   settings.salarioMensual,
                   settings.horasJornada,
-                  totalLaborales,
-                  totalExtras
+                  totalLaborales + sumaPorTipo(movimientos, 'compensacion'),
+                  sumaPorTipo(movimientos, 'pago')
               )
             : null;
 
@@ -120,7 +105,7 @@ export const MonthlySummary = memo(function MonthlySummary({
                             { label: 'Salario/hora', value: salary.salarioHora },
                             { label: 'Salario/día', value: salary.salarioDiario },
                             { label: 'Base mes', value: salary.salarioBase },
-                            { label: 'Pago extras', value: salary.pagoExtras },
+                            { label: 'Extras cobradas', value: salary.pagoExtras },
                         ].map((row) => (
                             <div key={row.label} className="flex items-baseline gap-2">
                                 <dt className="text-muted-foreground shrink-0">{row.label}</dt>
